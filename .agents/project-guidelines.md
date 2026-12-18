@@ -13,8 +13,9 @@ workflow standards load from `agent_brain` via the directory tree.
 - This package's `presets/`, `factories/`, and `index.cjs` are authoritative
   for its behavior.
 - `packages-meta` owns cross-package boundaries and the catalog entry.
-- `STANDARDS.md`, `CONTRIBUTING.md`, and `RELEASING.md` in this repo govern
-  code, contribution, and release mechanics.
+- `agent_brain/knowledge/shared-package-standards.md` governs code standards;
+  `CONTRIBUTING.md` and `RELEASING.md` in this repo govern contribution and
+  release mechanics.
 
 ## Rules
 
