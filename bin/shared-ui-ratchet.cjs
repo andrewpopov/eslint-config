@@ -84,9 +84,10 @@ function entriesOf(list, text, name = list) {
   }));
 }
 
-function currentLists({ root, git }) {
+/** Every file of the checkout by git's exact spelling, which a case-insensitive disk does not check. */
+function checkoutFiles({ root, git }) {
   return zeroSeparated(git('ls-files', '-z', '--cached', '--others', '--exclude-standard')).filter(
-    (file) => file.endsWith(LIST_SUFFIX) && outsideTrainBase(file) && existsSync(path.join(root, file))
+    (file) => outsideTrainBase(file) && existsSync(path.join(root, file))
   );
 }
 
@@ -129,7 +130,7 @@ function baseSource(asked) {
   if (reason) throw new Error(`the train could not attach the files of ${TRAIN_SETTING}: ${reason}`);
   if (!tier) return { from: 'git' };
   if (tier !== 'pr') return { from: 'nothing', why: `no comparison on tier ${tier}` };
-  if (!tip) return { from: 'nothing', why: 'no comparison: the train is testing the base alone' };
+  if (!tip) return { from: 'nothing', why: 'no comparison: the train named no change, as when it tests the base alone' };
   throw new Error(`the train attached no base files. Set ${TRAIN_SETTING} to ["${MARKER}", "${LIST_SUFFIX}"].`);
 }
 
@@ -152,28 +153,34 @@ function gitBase({ git }, asked) {
 }
 
 /**
- * Without history there is no rename detection: an entry with no match at the base may take the count of one
- * base entry whose file or list is gone. Each is taken once.
+ * Without history there is no rename detection. An entry with no match at the base is matched with the same file
+ * in a list that is gone, whatever its count; failing that, it may take the count of one file that is gone.
+ * Each base entry is taken once.
  */
-function movedKeys(root, entriesAtBase, entries) {
-  const gone = (file) => !existsSync(path.join(root, file));
+function movedKeys(files, entriesAtBase, entries) {
+  const present = new Set(files);
+  const gone = (file) => !present.has(file);
   const known = new Set(entriesAtBase.map(({ list, file }) => keyOf(list, file)));
   const free = entriesAtBase.filter(({ list, file }) => gone(file) || gone(list));
   const taken = new Map();
   const unmatched = entries
     .filter((entry) => rawCount(entry) > 0 && !known.has(keyOf(entry.list, entry.file)))
     .sort((a, b) => rawCount(b) - rawCount(a));
-  for (const entry of unmatched) {
-    const at = free.findIndex((was) => rawCount(was) >= rawCount(entry));
-    if (at === -1) continue;
+  const take = (entry, fits) => {
+    const at = free.findIndex(fits);
+    if (at === -1) return false;
     const [was] = free.splice(at, 1);
     taken.set(keyOf(entry.list, entry.file), keyOf(was.list, was.file));
-  }
+    return true;
+  };
+  unmatched
+    .filter((entry) => !take(entry, (was) => was.file === entry.file))
+    .forEach((entry) => take(entry, (was) => gone(was.file) && rawCount(was) >= rawCount(entry)));
   return ({ list, file }) => taken.get(keyOf(list, file)) ?? keyOf(list, file);
 }
 
 /** The base as merge-train attached it: `state<TAB>path` lines, and the bytes of each `present` path under `dir`. */
-function trainBase({ root }, { manifest, dir }, lists) {
+function trainBase({ root }, { manifest, dir }, files, lists) {
   const read = (file) => {
     try {
       return readFileSync(path.join(root, file), 'utf8');
@@ -195,18 +202,15 @@ function trainBase({ root }, { manifest, dir }, lists) {
     throw new Error(`${manifest} has no line for ${file}. Add that path to ${TRAIN_SETTING}.`);
   };
   const adopted = stateOf(MARKER) === 'present';
+  const copyOf = (file) => path.posix.join(dir, file);
+  if (adopted) read(copyOf(MARKER));
   lists.forEach(stateOf);
   const baseLists = [...states.keys()].filter((file) => file.endsWith(LIST_SUFFIX) && stateOf(file) === 'present');
+  const entriesAtBase = baseLists.flatMap((list) => entriesOf(list, read(copyOf(list)), copyOf(list)));
   return {
     label: "against the train's base files",
     adopted,
-    load(entries) {
-      const entriesAtBase = baseLists.flatMap((list) => {
-        const copy = path.posix.join(dir, list);
-        return entriesOf(list, read(copy), copy);
-      });
-      return { entriesAtBase, baseKeyOf: movedKeys(root, entriesAtBase, entries) };
-    },
+    load: (entries) => ({ entriesAtBase, baseKeyOf: movedKeys(files, entriesAtBase, entries) }),
   };
 }
 
@@ -240,12 +244,13 @@ function check() {
     throw new Error(`${MARKER} is missing from the repo root. Adopting the check adds it; never delete it.`);
   }
   const source = baseSource(values.base);
-  const lists = currentLists(repo);
+  const files = checkoutFiles(repo);
+  const lists = files.filter((file) => file.endsWith(LIST_SUFFIX));
   const base =
     source.from === 'git'
       ? gitBase(repo, values.base)
       : source.from === 'train'
-        ? trainBase(repo, source, lists)
+        ? trainBase(repo, source, files, lists)
         : { label: `with ${source.why}` };
   const entries = lists.flatMap((list) => entriesOf(list, readFileSync(path.join(root, list), 'utf8')));
 

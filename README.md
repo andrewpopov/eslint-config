@@ -135,11 +135,13 @@ Add each workspace list by its exact path, such as `packages/web/eslint-suppress
 | `--base` given | Compares with git |
 | PR check with base files | Compares with the copies under `.train-base/` |
 | Base files refused, incomplete or not configured on a PR check | Exit `2`, saying what to fix |
-| The train testing the base alone (`pr` tier, no `TRAIN_TIP`) | No comparison, and it says so |
+| The train naming no change (`pr` tier, no `TRAIN_TIP`), as when it tests the base alone | No comparison, and it says so |
 | `master` and release tiers | No comparison, and it says so. A list that names a deleted file still fails |
 | Outside the train | Compares with git |
 
-Without history, a new entry can take the count of one listed entry whose file or list is gone, if that count is at least as high. So in the train, a change that deletes a listed file may give its count to one new file. A run with history still refuses that.
+This covers a train in `master-only` mode, where each pull request has its own check. In queue mode a batch run names no change, so it is not compared.
+
+Without history, a listed file that is gone can give its count to one new file, if that count is at least as high. A run with history refuses that, unless git sees the two files as a rename.
 
 ### What it does not catch
 
