@@ -22,6 +22,7 @@ One entry point: `@andrewpopov/eslint-config` (`index.cjs`). Every export is a f
 - `tests(opts?)`: in `files` (`*.test.{ts,tsx}`, `*.spec.{ts,tsx}`, `__tests__/**/*.{ts,tsx}`) turns off `@typescript-eslint/no-explicit-any` and `react-refresh/only-export-components`.
 - `strict()`: extra style rules (`curly`, `eqeqeq`, `no-else-return`, `no-implicit-coercion`, `no-lonely-if`, `no-param-reassign`, `no-return-assign`, `no-unneeded-ternary`, `no-useless-return`, `object-shorthand`, `prefer-template`, `no-nested-ternary`, `@typescript-eslint/no-shadow`, `max-depth` 4, `max-params` 8). Registers the `@typescript-eslint` plugin itself.
 - `sharedUi({ sharedDirs, ... })`: `shared-ui/no-raw-element` and `shared-ui/exception` as `error` on `files` (`['**/*.{tsx,jsx}']`), outside `sharedDirs`. Options: `sharedDirs` (required), `files`, `elements` (`sharedUi.WEB_ELEMENTS`; also `sharedUi.NATIVE_ELEMENTS`), `parts` (`{}`, element to the component the message names), `allowInputTypes` (`['hidden', 'file']`), `exemptTests` (`true`), `testGlobs` (`maxLines.DEFAULT_TEST_GLOBS` plus `**/*.stories.*`). Throws `@andrewpopov/eslint-config: sharedUi() ...` when `sharedDirs` is missing or empty, `files` or `elements` is empty, or a name in `elements` or `parts` is unknown. See Shared UI parts below.
+- `shared-ui-ratchet [--base <ref>]` (a bin, not an export): fails when the raw elements listed for `sharedUi()` grow. Exit `0` nothing grew, `1` something did, `2` it could not compare. See The growth check below.
 - `layerBoundary({ files, patterns, message })`: `no-restricted-imports` as `error` for `patterns` in `files`.
 - `exemptFilesFromRule(rule, files)`: turns `rule` off for `files`.
 
@@ -85,21 +86,42 @@ export default [
 
 - **Web:** the tags in `elements`, plus `role="button"`, `role="dialog"` and `role="alertdialog"` on other tags. An `input` passes when its literal `type` is in `allowInputTypes`. `input`, `select` and `textarea` pass inside `AdminField` from `@andrewpopov/admin-kit`.
 - **React Native:** `elements: sharedUi.NATIVE_ELEMENTS` matches what is imported from `react-native` or `react-native-gesture-handler`, so your own `Modal` passes.
-- **Exceptions:** a `raw-ok: <reason>` comment inside the opening tag, on the element's first line, or on its own line directly above. Without a reason it fails, and so does a disable or inline-config comment that names either rule. Both report as `shared-ui/exception`; never list that rule as suppressed.
+- **Exceptions:** a `raw-ok: <reason>` comment inside the opening tag, on the element's first line, or on its own line directly above. Without a reason it fails, and so does a disable or inline-config comment that names either rule. Both report as `shared-ui/exception`; never list that rule as suppressed. A directive can hide that report from plain lint, so run the gate line below.
 
 ### Old cases
 
 This needs an ESLint with bulk suppressions (`--suppress-rule`).
 
-- **Adopt:** run `eslint . --suppress-rule shared-ui/no-raw-element` from the directory your lint script runs in. Adopt every surface of a repo in one change.
+- **Adopt:** run `eslint . --suppress-rule shared-ui/no-raw-element` from the directory your lint script runs in, and add a `.shared-ui-adopted` file (one line of text) at the repo root. Adopt every surface of a repo in one change.
 - **Pay down:** after you remove a case, run `eslint . --prune-suppressions`. Never use `--pass-on-unpruned-suppressions`.
 - **One call per set of files:** a later call on the same files replaces the earlier options. For web and native together, pass both lists in one `elements`.
 - **Paths:** `files` and `sharedDirs` resolve from the config file's directory.
 
+### The growth check
+
+`--suppress-rule` will raise a count without complaint, so lint alone does not stop the list growing. Make your PR gate run:
+
+```bash
+eslint . && shared-ui-ratchet
+```
+
+`shared-ui-ratchet` compares every `*eslint-suppressions.json` in the repo with the same list at the merge base of `HEAD` and `--base` (default: the first of `origin/HEAD`, `origin/main`, `origin/master` that resolves). It runs the same from the root or a workspace folder. It fails when:
+
+- a file's `shared-ui/no-raw-element` count is higher than in the same list at the base, or the entry is new. Renamed files and lists keep their counts;
+- a list names a deleted file, or lists `shared-ui/exception`;
+- a directive in a tracked source file names `shared-ui/exception`. Plain lint misses some of these, for example one naming both rules on line 1.
+
+Things to know:
+
+- **Marker:** a base without `.shared-ui-adopted` is a first adoption, and its counts are accepted. A missing marker in your checkout is an error, so deleting it fails.
+- **History:** the gate needs history back to the merge base, and exits `2` without it. On the default branch itself it compares nothing new.
+- **Splitting a file** that holds old cases counts as new entries. Convert them or mark them with `raw-ok`. The same goes for widening `elements` or `files` after adoption.
+- **A moved list or file** is matched by git's rename detection. Stage the move, and do not rewrite it heavily in the same change.
+
 ### What it does not catch
 
-- A bare `/* eslint-disable */`, or `/* eslint shared-ui/exception: off */`.
-- A directive naming both rules on line 1. Plain lint misses it, both as `eslint-disable-line` anywhere on that line and as a block `eslint-disable` at the very first character of the file.
+- A bare `/* eslint-disable */`, which names no rule.
+- Plain lint alone also misses `/* eslint shared-ui/exception: off */` and a directive naming both rules on line 1 (`eslint-disable-line`, or a block `eslint-disable` at the very first character of the file). `shared-ui-ratchet` catches both.
 - A styled `div` with `onClick`, and hand-made cards, tabs, empty states or toasts.
 - Canvas and game scenes, HTML in template strings, and `createElement` calls.
 - A wrapper made with `createAnimatedComponent` or obtained by `require`.

@@ -11,7 +11,11 @@
     },
     "./package.json": "./package.json"
   },
+  "bin": {
+    "shared-ui-ratchet": "bin/shared-ui-ratchet.cjs"
+  },
   "files": [
+    "bin",
     "index.cjs",
     "presets",
     "factories",
