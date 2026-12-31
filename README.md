@@ -113,6 +113,8 @@ eslint . && shared-ui-ratchet
 
 Things to know:
 
+- **Commit the lists.** A git-ignored list is not checked.
+- **Stacked changes:** the default base is the shared branch. To check one change on top of another that is not merged yet, pass `--base <the previous tip>`; otherwise a count the first change lowered can come back up.
 - **Marker:** a base without `.shared-ui-adopted` is a first adoption, and its counts are accepted. A missing marker in your checkout is an error, so deleting it fails.
 - **History:** the gate needs history back to the merge base, and exits `2` without it. On the default branch itself it compares nothing new.
 - **Splitting a file** that holds old cases counts as new entries. Convert them or mark them with `raw-ok`. The same goes for widening `elements` or `files` after adoption.
