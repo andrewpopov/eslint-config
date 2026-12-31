@@ -21,6 +21,7 @@ One entry point: `@andrewpopov/eslint-config` (`index.cjs`). Every export is a f
 - `node(opts?)`: Node globals; for `toolingGlobs` (`['**/scripts/**', '**/deploy/**']`) turns off `@typescript-eslint/no-require-imports` and `no-console`. `toolingGlobs: []` emits no carve-out block.
 - `tests(opts?)`: in `files` (`*.test.{ts,tsx}`, `*.spec.{ts,tsx}`, `__tests__/**/*.{ts,tsx}`) turns off `@typescript-eslint/no-explicit-any` and `react-refresh/only-export-components`.
 - `strict()`: extra style rules (`curly`, `eqeqeq`, `no-else-return`, `no-implicit-coercion`, `no-lonely-if`, `no-param-reassign`, `no-return-assign`, `no-unneeded-ternary`, `no-useless-return`, `object-shorthand`, `prefer-template`, `no-nested-ternary`, `@typescript-eslint/no-shadow`, `max-depth` 4, `max-params` 8). Registers the `@typescript-eslint` plugin itself.
+- `sharedUi({ sharedDirs, ... })`: `shared-ui/no-raw-element` and `shared-ui/exception` as `error` on `files` (`['**/*.{tsx,jsx}']`), outside `sharedDirs`. Options: `sharedDirs` (required), `files`, `elements` (`sharedUi.WEB_ELEMENTS`; also `sharedUi.NATIVE_ELEMENTS`), `parts` (`{}`, element to the component the message names), `allowInputTypes` (`['hidden', 'file']`), `exemptTests` (`true`), `testGlobs` (`maxLines.DEFAULT_TEST_GLOBS` plus `**/*.stories.*`). Throws `@andrewpopov/eslint-config: sharedUi() ...` when `sharedDirs` is missing or empty, `files` or `elements` is empty, or a name in `elements` or `parts` is unknown. See Shared UI parts below.
 - `layerBoundary({ files, patterns, message })`: `no-restricted-imports` as `error` for `patterns` in `files`.
 - `exemptFilesFromRule(rule, files)`: turns `rule` off for `files`.
 
@@ -67,3 +68,39 @@ Run `npm run hooks` once after cloning to enable the pre-push gate.
 ## max-lines and test files
 
 `maxLines()` (and `base()`, which composes it) waives the size cap for test files by default — `*.test.*`, `*.spec.*`, `__tests__/**`, `__mocks__/**`, `tests/**`, `e2e/**`. Long test suites are usually long-and-cohesive rather than god-modules. Pass `exemptTests: false` to hold tests to the cap, or `testGlobs: [...]` to waive a different set (e.g. capping test helpers while waiving the rest).
+
+## Shared UI parts
+
+`sharedUi()` refuses hand-made buttons, fields, tables and dialogs written outside the shared UI folder.
+
+```js
+// eslint.config.mjs
+import { sharedUi } from '@andrewpopov/eslint-config';
+
+export default [
+  ...sharedUi({ sharedDirs: ['src/components/ui/**'], parts: { button: '<Button> from components/ui' } }),
+];
+```
+
+- **Web:** the tags in `elements`, plus `role="button"`, `role="dialog"` and `role="alertdialog"` on other tags. An `input` passes when its literal `type` is in `allowInputTypes`. `input`, `select` and `textarea` pass inside `AdminField` from `@andrewpopov/admin-kit`.
+- **React Native:** `elements: sharedUi.NATIVE_ELEMENTS` matches what is imported from `react-native` or `react-native-gesture-handler`, so your own `Modal` passes.
+- **Exceptions:** a `raw-ok: <reason>` comment inside the opening tag, on the element's first line, or on its own line directly above. Without a reason it fails, and so does a disable or inline-config comment that names either rule. Both report as `shared-ui/exception`; never list that rule as suppressed.
+
+### Old cases
+
+This needs an ESLint with bulk suppressions (`--suppress-rule`).
+
+- **Adopt:** run `eslint . --suppress-rule shared-ui/no-raw-element` from the directory your lint script runs in. Adopt every surface of a repo in one change.
+- **Pay down:** after you remove a case, run `eslint . --prune-suppressions`. Never use `--pass-on-unpruned-suppressions`.
+- **One call per set of files:** a later call on the same files replaces the earlier options. For web and native together, pass both lists in one `elements`.
+- **Paths:** `files` and `sharedDirs` resolve from the config file's directory.
+
+### What it does not catch
+
+- A bare `/* eslint-disable */`, or `/* eslint shared-ui/exception: off */`.
+- A directive naming both rules on line 1. Plain lint misses it, both as `eslint-disable-line` anywhere on that line and as a block `eslint-disable` at the very first character of the file.
+- A styled `div` with `onClick`, and hand-made cards, tabs, empty states or toasts.
+- Canvas and game scenes, HTML in template strings, and `createElement` calls.
+- A wrapper made with `createAnimatedComponent` or obtained by `require`.
+- A local component named like a tag.
+- Swapping one raw element for another in the same file, because suppression counts are per file.
