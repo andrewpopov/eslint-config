@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- shared-ui-ratchet fails a change that grows the list of hand-made controls
+  Run `eslint . && shared-ui-ratchet` on the PR gate. It compares the bulk suppression lists with the merge base, and also fails on a directive that names `shared-ui/exception`. A repo adopting it adds a `.shared-ui-adopted` file at its root.
+- sharedUi() preset refuses hand-made buttons, fields, tables and dialogs outside the shared UI folder
+  `sharedUi({ sharedDirs })` adds the `shared-ui/no-raw-element` and `shared-ui/exception` lint rules. Old cases can be listed once with ESLint bulk suppressions.
+- Resolve @andrewpopov dependencies from the fleet registry
+  Installs now resolve `@andrewpopov` dependencies from the fleet registry at `https://npm.tail615381.ts.net/` through a committed `.npmrc`, pinned to the same exact versions as before, instead of from `github:andrewpopov/<kit>#<tag>` git refs. There is no behaviour change.
+
 ## 0.4.1
 
 - Installing from git no longer runs a full dependency install: the `prepare` script is gone (run `npm run hooks` once after cloning)
