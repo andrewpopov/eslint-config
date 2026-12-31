@@ -12,6 +12,7 @@ import {
   node,
   tests,
   strict,
+  sharedUi,
   layerBoundary,
   exemptFilesFromRule,
 } from '../index.cjs';
@@ -33,7 +34,7 @@ function assertValidFlatConfigArray(configArray, label) {
 }
 
 test('CJS require: index.cjs exposes all named exports', () => {
-  for (const name of [...PRESET_NAMES, 'layerBoundary', 'exemptFilesFromRule']) {
+  for (const name of [...PRESET_NAMES, 'sharedUi', 'layerBoundary', 'exemptFilesFromRule']) {
     assert.equal(typeof kit[name], 'function', `kit.${name} should be a function`);
   }
 });
@@ -42,6 +43,7 @@ test('ESM import: index.cjs exposes all named exports', () => {
   for (const name of PRESET_NAMES) {
     assert.equal(typeof esmPresets[name], 'function', `named import ${name} should be a function`);
   }
+  assert.equal(typeof sharedUi, 'function');
   assert.equal(typeof layerBoundary, 'function');
   assert.equal(typeof exemptFilesFromRule, 'function');
 });

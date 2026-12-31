@@ -11,8 +11,8 @@
  * Modelled on db-backup's scripts/verify-pack.mjs (same no-build, CJS-with-
  * dual-export-map shape). Run locally with `npm run verify:pack`.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -31,12 +31,51 @@ const EXPECTED = [
   'node',
   'tests',
   'strict',
+  'sharedUi',
   'layerBoundary',
   'exemptFilesFromRule',
 ];
 
 function run(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', ...opts });
+}
+
+function sharedUiCycle(version) {
+  run('npm', ['install', '--no-audit', '--no-fund', `eslint@${version}`], { cwd: scratch });
+  const installed = run('npx', ['--no-install', 'eslint', '--version'], { cwd: scratch }).trim();
+  if (installed !== `v${version}`) throw new Error(`wanted eslint ${version}, got ${installed}`);
+
+  const project = join(scratch, `shared-ui-${version}`);
+  mkdirSync(join(project, 'src', 'ui'), { recursive: true });
+  const write = (path, text) => writeFileSync(join(project, path), text);
+  const buttons = (count) => `export const A = () => <div>${'<button />'.repeat(count)}</div>;\n`;
+  write(
+    'eslint.config.mjs',
+    `import { sharedUi } from '${pkg.name}';\nexport default sharedUi({ sharedDirs: ['src/ui/**'] });\n`,
+  );
+  write('src/ui/Button.jsx', buttons(1));
+
+  const expectExit = (status, ...args) => {
+    const result = spawnSync('npx', ['--no-install', 'eslint', '.', ...args], { cwd: project, encoding: 'utf8' });
+    if (result.status !== status) {
+      throw new Error(
+        `eslint ${version} ${args.join(' ')}: exit ${result.status}, wanted ${status}\n${result.stdout}${result.stderr}`,
+      );
+    }
+  };
+  write('src/a.jsx', buttons(1));
+  expectExit(1);
+  expectExit(0, '--suppress-rule', 'shared-ui/no-raw-element');
+  expectExit(0);
+  write('src/a.jsx', buttons(2));
+  expectExit(1);
+  write('src/a.jsx', buttons(0));
+  expectExit(2);
+  expectExit(0, '--prune-suppressions');
+  expectExit(0);
+  write('src/a.jsx', `/* eslint-disable shared-ui/no-raw-element */\n${buttons(1)}`);
+  expectExit(1);
+  console.log(`[verify-pack] sharedUi suppression cycle OK on eslint ${version}`);
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'verify-pack-'));
@@ -82,6 +121,9 @@ try {
   `;
   writeFileSync(join(scratch, 'esm-smoke.mjs'), esmSmoke);
   run('node', [join(scratch, 'esm-smoke.mjs')], { cwd: scratch, stdio: 'inherit' });
+
+  // 4. sharedUi() with bulk suppressions, from the installed package, on both ESLint majors.
+  for (const version of ['9.39.5', '10.10.0']) sharedUiCycle(version);
 
   console.log('[verify-pack] PASS');
 } catch (err) {
