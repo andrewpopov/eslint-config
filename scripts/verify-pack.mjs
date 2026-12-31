@@ -76,6 +76,45 @@ function sharedUiCycle(version) {
   write('src/a.jsx', `/* eslint-disable shared-ui/no-raw-element */\n${buttons(1)}`);
   expectExit(1);
   console.log(`[verify-pack] sharedUi suppression cycle OK on eslint ${version}`);
+
+  ratchetRun(project, write, buttons, expectExit);
+}
+
+/** The installed bin on lists this ESLint wrote: one pass, one raised count, one hidden directive. */
+function ratchetRun(project, write, buttons, expectExit) {
+  // A hook's GIT_DIR would send these commits into the real repo.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  for (const role of ['AUTHOR', 'COMMITTER']) {
+    env[`GIT_${role}_NAME`] = 'verify-pack';
+    env[`GIT_${role}_EMAIL`] = 'verify-pack@example.invalid';
+  }
+  const git = (...args) => run('git', args, { cwd: project, env });
+  const expectRatchet = (status) => {
+    const result = spawnSync('npx', ['--no-install', 'shared-ui-ratchet', '--base', 'HEAD'], {
+      cwd: project,
+      env,
+      encoding: 'utf8',
+    });
+    if (result.status !== status) {
+      throw new Error(`shared-ui-ratchet: exit ${result.status}, wanted ${status}\n${result.stdout}${result.stderr}`);
+    }
+  };
+
+  write('src/a.jsx', buttons(1));
+  write('.shared-ui-adopted', 'adopted\n');
+  git('init', '--quiet');
+  git('add', '.');
+  git('commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'adopt');
+  expectRatchet(0);
+  write('src/a.jsx', buttons(2));
+  expectExit(0, '--suppress-rule', 'shared-ui/no-raw-element');
+  expectRatchet(1);
+  write('src/a.jsx', buttons(1));
+  expectExit(0, '--suppress-rule', 'shared-ui/no-raw-element');
+  write('src/b.js', 'export const b = 1; // eslint-disable-line shared-ui/exception\n');
+  git('add', 'src/b.js');
+  expectRatchet(1);
+  console.log('[verify-pack] shared-ui-ratchet OK');
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'verify-pack-'));

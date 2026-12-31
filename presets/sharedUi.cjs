@@ -72,15 +72,15 @@ function importOf(sourceCode, name) {
   return { source: def.parent.source.value, imported: imported ? (imported.name ?? imported.value) : '*' };
 }
 
-/** The trimmed string value of an attribute written as `x="y"`, `x={'y'}` or a plain template, else null. */
+/** The string value of an attribute written as `x="y"`, `x={'y'}` or a plain template, else null. */
 function literalAttribute(node, attributeName) {
   const attribute = node.attributes.findLast(
     (entry) => entry.type === 'JSXAttribute' && entry.name.name === attributeName
   );
   let value = attribute?.value;
   if (value?.type === 'JSXExpressionContainer') value = value.expression;
-  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked.trim();
-  return value?.type === 'Literal' && typeof value.value === 'string' ? value.value.trim() : null;
+  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked;
+  return value?.type === 'Literal' && typeof value.value === 'string' ? value.value : null;
 }
 
 function insideAdminField(sourceCode, node) {
@@ -107,7 +107,8 @@ function rawElement(sourceCode, node, { elements, allowInputTypes }) {
       if (ADMIN_FIELD_CONTROLS.includes(tag) && insideAdminField(sourceCode, node)) return null;
       return { element: tag, shown: `<${tag}>` };
     }
-    const role = literalAttribute(node, 'role');
+    // Only a role is a token list that ignores padding; a padded input type is a text input.
+    const role = literalAttribute(node, 'role')?.trim();
     const element = Object.hasOwn(ROLE_ELEMENTS, role ?? '') ? ROLE_ELEMENTS[role] : null;
     return elements.includes(element) ? { element, shown: `<${tag} role="${role}">` } : null;
   }

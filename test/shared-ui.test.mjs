@@ -116,6 +116,9 @@ test('only listed input types pass; dynamic, spread and missing types are refuse
 );
 `;
   assert.deepEqual(lines(await lint(code)), [6, 7, 8, 9]);
+  for (const type of ['" hidden "', "{' file '}", '{` hidden `}']) {
+    assert.equal((await lint(`export const A = () => <input type=${type} />;\n`)).length, 1, type);
+  }
   const config = sharedUi({ sharedDirs: SHARED, allowInputTypes: ['Checkbox'] });
   assert.deepEqual(lines(await lint(code, { config })), [3, 4, 5, 6, 7, 8]);
 });
