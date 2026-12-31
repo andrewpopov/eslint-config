@@ -116,9 +116,32 @@ Things to know:
 - **Commit the lists.** A git-ignored list is not checked.
 - **Stacked changes:** the default base is the shared branch. To check one change on top of another that is not merged yet, pass `--base <the previous tip>`; otherwise a count the first change lowered can come back up.
 - **Marker:** a base without `.shared-ui-adopted` is a first adoption, and its counts are accepted. A missing marker in your checkout is an error, so deleting it fails.
-- **History:** the gate needs history back to the merge base, and exits `2` without it. On the default branch itself it compares nothing new.
+- **History:** with git, the gate needs history back to the merge base, and exits `2` without it. In the merge train it reads the attached base files instead (below). On the default branch itself it compares nothing new.
 - **Splitting a file** that holds old cases counts as new entries. Convert them or mark them with `raw-ok`. The same goes for widening `elements` or `files` after adoption.
-- **A moved list or file** is matched by git's rename detection. Stage the move, and do not rewrite it heavily in the same change.
+- **A moved list or file** is matched by git's rename detection. Stage the move, and do not rewrite it heavily in the same change. The train matches moves differently (below).
+
+#### In the merge train
+
+The train's runner has one commit and no history. Run the check in the PR gate and name the base files in `.train.json`:
+
+```json
+{ "prCi": { "baseFiles": [".shared-ui-adopted", "eslint-suppressions.json"] } }
+```
+
+Add each workspace list by its exact path, such as `packages/web/eslint-suppressions.json`. Don't use globs. Before you move a list, merge a first PR that adds its new path beside the old one.
+
+| The run | What happens |
+|---|---|
+| `--base` given | Compares with git |
+| PR check with base files | Compares with the copies under `.train-base/` |
+| Base files refused, incomplete or not configured on a PR check | Exit `2`, saying what to fix |
+| The train naming no change (`pr` tier, no `TRAIN_TIP`), as when it tests the base alone | No comparison, and it says so |
+| `master` and release tiers | No comparison, and it says so. A list that names a deleted file still fails |
+| Outside the train | Compares with git |
+
+This covers a train in `master-only` mode, where each pull request has its own check. In queue mode a batch run names no change, so it is not compared.
+
+Without history, a listed file that is gone can give its count to one new file, if that count is at least as high. A run with history refuses that, unless git sees the two files as a rename.
 
 ### What it does not catch
 

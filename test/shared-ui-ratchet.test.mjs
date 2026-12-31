@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -16,9 +16,9 @@ const RATCHET = fileURLToPath(new URL('../bin/shared-ui-ratchet.cjs', import.met
 const ESLINT = join(dirname(require.resolve('eslint/package.json')), 'bin/eslint.js');
 const PRESET = JSON.stringify(require.resolve('../presets/sharedUi.cjs'));
 
-// No GIT_* from a hook, and no config or identity from the machine.
+// No GIT_* from a hook, no TRAIN_* from a train check, and no config or identity from the machine.
 const ENV = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GIT|TRAIN)_/.test(name))),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_AUTHOR_NAME: 'test',
@@ -75,7 +75,38 @@ function repo(t, { adopted = true } = {}) {
   git('init', '--quiet', '--initial-branch=main');
   write('eslint.config.cjs', `module.exports = require(${PRESET})({ sharedDirs: ['**/src/ui/**'] });\n`);
   if (adopted) write(MARKER, 'adopted\n');
-  return { dir, git, write, read, remove, move, eslint, suppress, commit, publish, expect };
+  /** `git mv` needs a tracked file; a train test has no commit until the end. */
+  const rename = (from, to) => {
+    mkdirSync(dirname(join(dir, to)), { recursive: true });
+    renameSync(join(dir, from), join(dir, to));
+  };
+  /** The named files as they are now, to be attached later as the base. */
+  const snapshot = (...paths) =>
+    paths.map((path) => ({ path, bytes: existsSync(join(dir, path)) ? readFileSync(join(dir, path)) : null }));
+  /**
+   * What the train's runner gets: `.train-base` as merge-train `attachBaseFiles` writes it (present lines sorted by
+   * path, then absent ones, newline-ended), all of it in one root commit with no remote. Returns the lane's env.
+   */
+  const train = (base, extra = {}) => {
+    const present = base.filter(({ bytes }) => bytes !== null).sort((a, b) => (a.path < b.path ? -1 : 1));
+    const absent = base.filter(({ bytes }) => bytes === null);
+    for (const { path, bytes } of present) write(`.train-base/files/${path}`, bytes);
+    if (base.length) {
+      const lines = [...present.map(({ path }) => `present\t${path}`), ...absent.map(({ path }) => `absent\t${path}`)];
+      write('.train-base/manifest.tsv', `${lines.join('\n')}\n`);
+    }
+    commit();
+    return {
+      ...ENV,
+      TRAIN_TIER: 'pr',
+      TRAIN_TIP: 'HEAD',
+      ...(base.length
+        ? { TRAIN_BASE_FILES_DIR: '.train-base/files', TRAIN_BASE_FILES_MANIFEST: '.train-base/manifest.tsv' }
+        : {}),
+      ...extra,
+    };
+  };
+  return { dir, git, write, read, remove, move, rename, snapshot, train, eslint, suppress, commit, publish, expect };
 }
 
 test('a nested workspace run from packages/web: unchanged passes, a raised count fails', (t) => {
@@ -236,6 +267,8 @@ test('no base ref, no merge base or a broken list exits 2 and names it', (t) => 
   expect(2, /no base: nowhere did not resolve/, { args: ['--base', 'nowhere'] });
   expect(0, undefined, { args: ['--base', 'main'] });
   git('checkout', '--quiet', '--orphan', 'other');
+  // Other content: an identical root commit made in the same second has the same hash, so it is a merge base.
+  write('other.txt', 'other\n');
   commit();
   expect(2, /no merge base of HEAD and main/, { args: ['--base', 'main'] });
   publish();
@@ -253,4 +286,194 @@ test("a hook's GIT_DIR does not redirect the check", (t) => {
   const other = repo(t);
   other.publish();
   expect(1, /src\/a\.jsx: 2 .*, 1 at the base/, { env: { ...ENV, GIT_DIR: join(other.dir, '.git') } });
+});
+
+/** A repo with `count` raw elements listed for src/a.jsx, and that state snapshotted as the base. */
+function listed(t, count = 1) {
+  const made = repo(t);
+  made.write('src/a.jsx', buttons(count));
+  made.suppress();
+  return { ...made, base: made.snapshot(MARKER, LIST) };
+}
+
+test('train: an unchanged list passes, and the attached base is not read as the checkout', (t) => {
+  const { write, suppress, snapshot, train, expect } = repo(t);
+  write('src/a.jsx', buttons(1));
+  write('src/note.js', `/* eslint-disable ${EXCEPTION} */\n`);
+  const note = snapshot('src/note.js');
+  write('src/note.js', 'export const a = 1;\n');
+  suppress();
+  const env = train([...snapshot(MARKER, LIST), ...note]);
+  expect(0, /OK against the train's base files; 1 raw element/, { env });
+});
+
+test('train: a count raised by 1 fails and names the file', (t) => {
+  const { write, suppress, train, expect, base } = listed(t);
+  write('src/a.jsx', buttons(2));
+  suppress();
+  expect(1, /src\/a\.jsx: 2 .*, 1 at the base/, { env: train(base) });
+});
+
+test('train: a lowered count and a removed list pass', (t) => {
+  const { write, remove, suppress, snapshot, train, expect } = repo(t);
+  write('src/a.jsx', buttons(2));
+  suppress();
+  write('packages/web/src/b.jsx', buttons(1, 'B'));
+  suppress('packages/web');
+  const base = snapshot(MARKER, LIST, `packages/web/${LIST}`);
+  write('src/a.jsx', buttons(1));
+  write('packages/web/src/b.jsx', buttons(0, 'B'));
+  remove(LIST);
+  remove(`packages/web/${LIST}`);
+  suppress();
+  expect(0, /1 raw element/, { env: train(base) });
+});
+
+test('train: a marker absent at the base is a first adoption', (t) => {
+  const { write, suppress, snapshot, train, expect } = repo(t, { adopted: false });
+  write('src/a.jsx', buttons(1));
+  const base = snapshot(MARKER, LIST);
+  write(MARKER, 'adopted\n');
+  suppress();
+  expect(0, /first adoption/, { env: train(base) });
+});
+
+test('train: a marker deleted from the checkout exits 2', (t) => {
+  const { remove, train, expect, base } = listed(t);
+  remove(MARKER);
+  expect(2, /\.shared-ui-adopted is missing/, { env: train(base) });
+});
+
+test('train: no manifest line for the marker exits 2 and names the setting', (t) => {
+  const { snapshot, train, expect } = listed(t);
+  expect(2, /no line for \.shared-ui-adopted\. .*prCi\.baseFiles/, { env: train(snapshot(LIST)) });
+});
+
+test('train: a list with no manifest line exits 2 and is named', (t) => {
+  const { write, suppress, train, expect, base } = listed(t);
+  write('packages/web/src/b.jsx', buttons(1, 'B'));
+  suppress('packages/web');
+  expect(2, /no line for packages\/web\/eslint-suppressions\.json\. .*prCi\.baseFiles/, { env: train(base) });
+});
+
+test('train: a skipped entry or a missing copied file exits 2', (t) => {
+  const { write, remove, train, expect, base } = listed(t);
+  const env = train(base);
+  remove(`.train-base/files/${LIST}`);
+  expect(2, /cannot read \.train-base\/files\/eslint-suppressions\.json/, { env });
+  for (const skipped of [MARKER, `old/${LIST}`]) {
+    const lines = [MARKER, LIST, `old/${LIST}`].map((path) => `${path === skipped ? 'skipped' : 'present'}\t${path}`);
+    write('.train-base/manifest.tsv', `${lines.join('\n')}\n`);
+    expect(2, /the train skipped/, { env });
+  }
+});
+
+test('train: a marker the manifest calls present but whose copy is missing exits 2', (t) => {
+  const { remove, train, expect, base } = listed(t);
+  const env = train(base);
+  remove(`.train-base/files/${MARKER}`);
+  expect(2, /cannot read \.train-base\/files\/\.shared-ui-adopted/, { env });
+});
+
+test('train: a withheld base exits 2 with the reason, and --base still asks git', (t) => {
+  const { train, expect } = listed(t);
+  const env = train([], { TRAIN_BASE_FILES_REASON: 'more than 200 files match' });
+  expect(2, /prCi\.baseFiles.*: more than 200 files match/, { env });
+  expect(0, /OK against [0-9a-f]{40};/, { env, args: ['--base', 'HEAD'] });
+});
+
+test('train: tier master compares nothing and says so', (t) => {
+  const { train, expect } = listed(t);
+  const env = train([], { TRAIN_TIER: 'master' });
+  expect(0, /OK with no comparison on tier master; 1 raw element/, { env });
+});
+
+test('train: tier master still fails a list that names a deleted file', (t) => {
+  const { remove, train, expect } = listed(t);
+  remove('src/a.jsx');
+  expect(1, /src\/a\.jsx: .*no longer exists/, { env: train([], { TRAIN_TIER: 'master' }) });
+});
+
+test('train: a PR check with nothing attached exits 2 and names the setting', (t) => {
+  const { train, expect } = listed(t);
+  expect(2, /attached no base files\. Set prCi\.baseFiles/, { env: train([]) });
+});
+
+test('train: the base tested alone passes and says that it did not compare', (t) => {
+  const { train, expect } = listed(t);
+  const env = train([]);
+  delete env.TRAIN_TIP;
+  expect(0, /no comparison: the train named no change/, { env });
+});
+
+test('train: a renamed listed file keeps its count', (t) => {
+  const { remove, rename, suppress, train, expect, base } = listed(t, 2);
+  rename('src/a.jsx', 'src/c.jsx');
+  remove(LIST);
+  suppress();
+  expect(0, /2 raw element/, { env: train(base) });
+});
+
+test('train: a moved list carries its counts', (t) => {
+  const { write, remove, suppress, snapshot, train, expect } = repo(t);
+  write('packages/web/src/a.jsx', buttons(2));
+  suppress('packages/web');
+  const base = snapshot(MARKER, LIST, `packages/web/${LIST}`);
+  remove(`packages/web/${LIST}`);
+  suppress();
+  expect(0, /2 raw element/, { env: train(base) });
+});
+
+test('train: a moved list cannot hide growth in a file that is still there', (t) => {
+  const { write, remove, suppress, snapshot, train, expect } = repo(t);
+  write('packages/web/src/a.jsx', buttons(1));
+  write('packages/web/src/b.jsx', buttons(3, 'B'));
+  suppress('packages/web');
+  const base = snapshot(MARKER, LIST, `packages/web/${LIST}`);
+  write('packages/web/src/a.jsx', buttons(3));
+  write('packages/web/src/b.jsx', buttons(1, 'B'));
+  remove(`packages/web/${LIST}`);
+  suppress();
+  expect(1, /a\.jsx: 3 .*, 1 at the base/, { env: train(base) });
+});
+
+test('train: a moved list does not let a cleaned file lend its count to a new one', (t) => {
+  const { write, remove, suppress, snapshot, train, expect } = repo(t);
+  write('packages/web/src/a.jsx', buttons(2));
+  suppress('packages/web');
+  const base = snapshot(MARKER, LIST, `packages/web/${LIST}`);
+  write('packages/web/src/a.jsx', buttons(0));
+  write('packages/web/src/c.jsx', buttons(2, 'C'));
+  remove(`packages/web/${LIST}`);
+  suppress();
+  expect(1, /c\.jsx: 2 .*, 0 at the base/, { env: train(base) });
+});
+
+test('train: one base-file variable without the other exits 2', (t) => {
+  const { train, expect, base } = listed(t);
+  const env = train(base);
+  for (const name of ['TRAIN_BASE_FILES_DIR', 'TRAIN_BASE_FILES_MANIFEST']) {
+    const half = { ...env };
+    delete half[name];
+    expect(2, /only one of TRAIN_BASE_FILES_MANIFEST and TRAIN_BASE_FILES_DIR/, { env: half });
+  }
+});
+
+test('train: a deleted file lends its count to only one new file', (t) => {
+  const { write, remove, suppress, train, expect, base } = listed(t, 2);
+  remove('src/a.jsx');
+  remove(LIST);
+  write('src/b.jsx', buttons(2, 'B'));
+  write('src/c.jsx', buttons(2, 'C'));
+  suppress();
+  expect(1, /2 raw element\(s\) .*, 0 at the base/, { env: train(base) });
+});
+
+test('train: a deleted file does not cover a higher count', (t) => {
+  const { write, remove, suppress, train, expect, base } = listed(t);
+  remove('src/a.jsx');
+  remove(LIST);
+  write('src/b.jsx', buttons(2, 'B'));
+  suppress();
+  expect(1, /src\/b\.jsx: 2 .*, 0 at the base/, { env: train(base) });
 });
