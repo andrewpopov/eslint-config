@@ -5,6 +5,8 @@
  * The growth check for `sharedUi()`: a listed count of raw elements may only fall.
  * See the README "Shared UI parts" section.
  *
+ * The base is read from git, or from the copies the merge train attaches where there is no history.
+ *
  * Exit 0: nothing grew. Exit 1: something did. Exit 2: it could not compare.
  */
 const { execFileSync } = require('node:child_process');
@@ -19,6 +21,9 @@ const RULE_ELEMENT = 'shared-ui/no-raw-element';
 const RULE_EXCEPTION = 'shared-ui/exception';
 const SOURCES = ['js', 'cjs', 'mjs', 'jsx', 'ts', 'cts', 'mts', 'tsx'].map((extension) => `*.${extension}`);
 const DEFAULT_BASES = ['origin/HEAD', 'origin/main', 'origin/master'];
+/** Where merge-train writes the base copies; never part of the checkout. */
+const TRAIN_BASE_ROOT = '.train-base/';
+const TRAIN_SETTING = 'prCi.baseFiles in .train.json';
 
 function execGit(args, options) {
   return execFileSync('git', args, {
@@ -58,6 +63,9 @@ function baseCommit(git, asked) {
 }
 
 const zeroSeparated = (text) => text.split('\0').filter(Boolean);
+const outsideTrainBase = (file) => !file.startsWith(TRAIN_BASE_ROOT);
+const keyOf = (list, file) => JSON.stringify([list, file]);
+const rawCount = ({ rules }) => rules[RULE_ELEMENT]?.count ?? 0;
 
 function parseList(text, name) {
   try {
@@ -76,10 +84,10 @@ function entriesOf(list, text, name = list) {
   }));
 }
 
-function currentEntries({ root, git }) {
-  return zeroSeparated(git('ls-files', '-z', '--cached', '--others', '--exclude-standard'))
-    .filter((file) => file.endsWith(LIST_SUFFIX) && existsSync(path.join(root, file)))
-    .flatMap((list) => entriesOf(list, readFileSync(path.join(root, list), 'utf8')));
+function currentLists({ root, git }) {
+  return zeroSeparated(git('ls-files', '-z', '--cached', '--others', '--exclude-standard')).filter(
+    (file) => file.endsWith(LIST_SUFFIX) && outsideTrainBase(file) && existsSync(path.join(root, file))
+  );
 }
 
 /** New path to old path. */
@@ -90,20 +98,116 @@ function renamesSince(git, base) {
   return renames;
 }
 
-/** Entries whose count is above the one in the same list, for the same file, at the base. */
-function grown(git, base, baseFiles, entries) {
-  const renames = renamesSince(git, base);
-  const before = new Map(
-    baseFiles
-      .filter((file) => file.endsWith(LIST_SUFFIX))
-      .flatMap((list) => entriesOf(list, git('show', `${base}:${list}`), `${base}:${list}`))
-      .map(({ list, file, rules }) => [JSON.stringify([list, file]), rules[RULE_ELEMENT]?.count ?? 0])
-  );
-  return entries.flatMap(({ list, file, rules }) => {
-    const count = rules[RULE_ELEMENT]?.count ?? 0;
-    const was = before.get(JSON.stringify([renames.get(list) ?? list, renames.get(file) ?? file])) ?? 0;
-    return count > was ? [`${file}: ${count} raw element(s) in ${list}, ${was} at the base.`] : [];
+/** Entries whose count is above the one they are matched with at the base. */
+function grown({ entriesAtBase, baseKeyOf }, entries) {
+  const before = new Map(entriesAtBase.map((entry) => [keyOf(entry.list, entry.file), rawCount(entry)]));
+  return entries.flatMap((entry) => {
+    const count = rawCount(entry);
+    const was = before.get(baseKeyOf(entry)) ?? 0;
+    return count > was ? [`${entry.file}: ${count} raw element(s) in ${entry.list}, ${was} at the base.`] : [];
   });
+}
+
+/** First match wins. */
+function baseSource(asked) {
+  const {
+    TRAIN_BASE_FILES_MANIFEST: manifest,
+    TRAIN_BASE_FILES_DIR: dir,
+    TRAIN_BASE_FILES_REASON: reason,
+    TRAIN_TIER: tier,
+    TRAIN_TIP: tip,
+  } = process.env;
+  if (asked !== undefined) return { from: 'git' };
+  if (manifest || dir) {
+    if (!manifest || !dir) {
+      throw new Error(
+        `only one of TRAIN_BASE_FILES_MANIFEST and TRAIN_BASE_FILES_DIR is set. The train sets both from ${TRAIN_SETTING}.`
+      );
+    }
+    return { from: 'train', manifest, dir };
+  }
+  if (reason) throw new Error(`the train could not attach the files of ${TRAIN_SETTING}: ${reason}`);
+  if (!tier) return { from: 'git' };
+  if (tier !== 'pr') return { from: 'nothing', why: `no comparison on tier ${tier}` };
+  if (!tip) return { from: 'nothing', why: 'no comparison: the train is testing the base alone' };
+  throw new Error(`the train attached no base files. Set ${TRAIN_SETTING} to ["${MARKER}", "${LIST_SUFFIX}"].`);
+}
+
+function gitBase({ git }, asked) {
+  const commit = baseCommit(git, asked);
+  const files = zeroSeparated(git('ls-tree', '-r', '-z', '--name-only', commit));
+  return {
+    label: `against ${commit}`,
+    adopted: files.includes(MARKER),
+    load() {
+      const renames = renamesSince(git, commit);
+      return {
+        entriesAtBase: files
+          .filter((file) => file.endsWith(LIST_SUFFIX))
+          .flatMap((list) => entriesOf(list, git('show', `${commit}:${list}`), `${commit}:${list}`)),
+        baseKeyOf: ({ list, file }) => keyOf(renames.get(list) ?? list, renames.get(file) ?? file),
+      };
+    },
+  };
+}
+
+/**
+ * Without history there is no rename detection: an entry with no match at the base may take the count of one
+ * base entry whose file or list is gone. Each is taken once.
+ */
+function movedKeys(root, entriesAtBase, entries) {
+  const gone = (file) => !existsSync(path.join(root, file));
+  const known = new Set(entriesAtBase.map(({ list, file }) => keyOf(list, file)));
+  const free = entriesAtBase.filter(({ list, file }) => gone(file) || gone(list));
+  const taken = new Map();
+  const unmatched = entries
+    .filter((entry) => rawCount(entry) > 0 && !known.has(keyOf(entry.list, entry.file)))
+    .sort((a, b) => rawCount(b) - rawCount(a));
+  for (const entry of unmatched) {
+    const at = free.findIndex((was) => rawCount(was) >= rawCount(entry));
+    if (at === -1) continue;
+    const [was] = free.splice(at, 1);
+    taken.set(keyOf(entry.list, entry.file), keyOf(was.list, was.file));
+  }
+  return ({ list, file }) => taken.get(keyOf(list, file)) ?? keyOf(list, file);
+}
+
+/** The base as merge-train attached it: `state<TAB>path` lines, and the bytes of each `present` path under `dir`. */
+function trainBase({ root }, { manifest, dir }, lists) {
+  const read = (file) => {
+    try {
+      return readFileSync(path.join(root, file), 'utf8');
+    } catch (error) {
+      throw new Error(`cannot read ${file}, which the train should have attached: ${error.message}`);
+    }
+  };
+  const states = new Map(
+    read(manifest)
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t'))
+      .map(([state, file]) => [file, state])
+  );
+  const stateOf = (file) => {
+    const state = states.get(file);
+    if (state === 'present' || state === 'absent') return state;
+    if (state === 'skipped') throw new Error(`the train skipped ${file}: it is not a regular file at the base.`);
+    throw new Error(`${manifest} has no line for ${file}. Add that path to ${TRAIN_SETTING}.`);
+  };
+  const adopted = stateOf(MARKER) === 'present';
+  lists.forEach(stateOf);
+  const baseLists = [...states.keys()].filter((file) => file.endsWith(LIST_SUFFIX) && stateOf(file) === 'present');
+  return {
+    label: "against the train's base files",
+    adopted,
+    load(entries) {
+      const entriesAtBase = baseLists.flatMap((list) => {
+        const copy = path.posix.join(dir, list);
+        return entriesOf(list, read(copy), copy);
+      });
+      return { entriesAtBase, baseKeyOf: movedKeys(root, entriesAtBase, entries) };
+    },
+  };
 }
 
 /** Tracked source files with a directive naming `shared-ui/exception`, which can hide its own lint report. */
@@ -111,7 +215,7 @@ function hidingDirectives({ root, git }) {
   const found = answer(git, 1, 'grep', '-z', '-l', '--no-color', '--fixed-strings', RULE_EXCEPTION, '--', ...SOURCES);
   if (found === null) return [];
   const { parser } = require('typescript-eslint');
-  return zeroSeparated(found).flatMap((file) => {
+  return zeroSeparated(found).filter(outsideTrainBase).flatMap((file) => {
     let comments;
     try {
       const filePath = path.join(root, file);
@@ -131,14 +235,19 @@ function hidingDirectives({ root, git }) {
 function check() {
   const { values } = parseArgs({ options: { base: { type: 'string' } } });
   const repo = repository();
-  const { root, git } = repo;
+  const { root } = repo;
   if (!existsSync(path.join(root, MARKER))) {
     throw new Error(`${MARKER} is missing from the repo root. Adopting the check adds it; never delete it.`);
   }
-  const base = baseCommit(git, values.base);
-  const baseFiles = zeroSeparated(git('ls-tree', '-r', '-z', '--name-only', base));
-  const adopted = baseFiles.includes(MARKER);
-  const entries = currentEntries(repo);
+  const source = baseSource(values.base);
+  const lists = currentLists(repo);
+  const base =
+    source.from === 'git'
+      ? gitBase(repo, values.base)
+      : source.from === 'train'
+        ? trainBase(repo, source, lists)
+        : { label: `with ${source.why}` };
+  const entries = lists.flatMap((list) => entriesOf(list, readFileSync(path.join(root, list), 'utf8')));
 
   const failures = hidingDirectives(repo);
   for (const { list, file, rules } of entries) {
@@ -147,15 +256,15 @@ function check() {
       failures.push(`${file}: ${list} lists a file that no longer exists. Run eslint --prune-suppressions.`);
     }
   }
-  if (adopted) failures.push(...grown(git, base, baseFiles, entries));
+  if (base.adopted) failures.push(...grown(base.load(entries), entries));
 
   if (failures.length) {
-    process.stderr.write(`shared-ui-ratchet: failed against ${base}\n${failures.join('\n')}\n`);
+    process.stderr.write(`shared-ui-ratchet: failed ${base.label}\n${failures.join('\n')}\n`);
     return 1;
   }
-  const total = entries.reduce((sum, { rules }) => sum + (rules[RULE_ELEMENT]?.count ?? 0), 0);
-  const note = adopted ? '' : ' (first adoption, counts accepted)';
-  process.stdout.write(`shared-ui-ratchet: OK against ${base}${note}; ${total} raw element(s) listed.\n`);
+  const total = entries.reduce((sum, entry) => sum + rawCount(entry), 0);
+  const note = base.adopted === false ? ' (first adoption, counts accepted)' : '';
+  process.stdout.write(`shared-ui-ratchet: OK ${base.label}${note}; ${total} raw element(s) listed.\n`);
   return 0;
 }
 
