@@ -75,9 +75,10 @@ Run `npm run hooks` once after cloning to enable the pre-push gate.
 
 ```js
 // eslint.config.mjs
-import { sharedUi } from '@andrewpopov/eslint-config';
+import { base, sharedUi } from '@andrewpopov/eslint-config';
 
 export default [
+  ...base(), // brings the TypeScript parser, which .tsx files need
   ...sharedUi({ sharedDirs: ['src/components/ui/**'], parts: { button: '<Button> from components/ui' } }),
 ];
 ```
@@ -103,4 +104,5 @@ This needs an ESLint with bulk suppressions (`--suppress-rule`).
 - Canvas and game scenes, HTML in template strings, and `createElement` calls.
 - A wrapper made with `createAnimatedComponent` or obtained by `require`.
 - A local component named like a tag.
+- A `type` or `role` that a spread sets or overrides, or a `role` that is computed.
 - Swapping one raw element for another in the same file, because suppression counts are per file.

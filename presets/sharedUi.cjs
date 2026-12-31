@@ -72,14 +72,15 @@ function importOf(sourceCode, name) {
   return { source: def.parent.source.value, imported: imported ? (imported.name ?? imported.value) : '*' };
 }
 
-/** The string value of an attribute written as `x="y"` or `x={'y'}`, else null. */
+/** The trimmed string value of an attribute written as `x="y"`, `x={'y'}` or a plain template, else null. */
 function literalAttribute(node, attributeName) {
   const attribute = node.attributes.findLast(
     (entry) => entry.type === 'JSXAttribute' && entry.name.name === attributeName
   );
   let value = attribute?.value;
   if (value?.type === 'JSXExpressionContainer') value = value.expression;
-  return value?.type === 'Literal' && typeof value.value === 'string' ? value.value : null;
+  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked.trim();
+  return value?.type === 'Literal' && typeof value.value === 'string' ? value.value.trim() : null;
 }
 
 function insideAdminField(sourceCode, node) {
@@ -131,8 +132,21 @@ function marked(sourceCode, node) {
   });
 }
 
+const STRINGS = { type: 'array', items: { type: 'string' } };
+// Strict, so an inline-config comment with other options is a lint error, not a crash in the rule.
+const OPTIONS_SCHEMA = {
+  type: 'object',
+  properties: {
+    elements: STRINGS,
+    parts: { type: 'object', additionalProperties: { type: 'string' } },
+    allowInputTypes: STRINGS,
+  },
+  required: ['elements', 'parts', 'allowInputTypes'],
+  additionalProperties: false,
+};
+
 const noRawElement = {
-  meta: { type: 'problem', schema: [{ type: 'object' }] },
+  meta: { type: 'problem', schema: [OPTIONS_SCHEMA] },
   create(context) {
     const { sourceCode } = context;
     const [options] = context.options;

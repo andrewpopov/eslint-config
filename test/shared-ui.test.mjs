@@ -52,6 +52,8 @@ test('refuses each raw web element and role outside the shared folder', async ()
     <span role="button" />
     <div role="dialog" />
     <div role={'alertdialog'} />
+    <div role={\`button\`} />
+    <span role=" button " />
   </div>
 );
 `;
@@ -67,6 +69,8 @@ test('refuses each raw web element and role outside the shared folder', async ()
     [9, '<span role="button">'],
     [10, '<div role="dialog">'],
     [11, '<div role="alertdialog">'],
+    [12, '<div role="button">'],
+    [13, '<span role="button">'],
   ]);
   const tsx = 'const n: number = 1;\nexport const A = () => <button>{n}</button>;\n';
   const config = [...base(), ...sharedUi({ sharedDirs: SHARED, parts: { button: 'Button from src/ui' } })];
@@ -216,6 +220,7 @@ test('directive comments naming a rule fail; the same words in a string pass', a
     `/* eslint-disable ${RAW}, ${EXCEPTION} */`,
     `/* eslint-disable ${RAW} --- with a reason */`,
     `/* eslint no-alert: 0 ${RAW}: 0 */`,
+    `/* eslint ${RAW}: [2, {}] */`,
   ];
   for (const directive of directives) {
     const found = (await lint(`const a = 1;\n${directive}\n${ONE_BUTTON}`)).filter((m) => m.ruleId === EXCEPTION);
